@@ -40,7 +40,10 @@ class DocumentLoaderServiceTest {
   private DocumentLoaderService loader(RagProperties properties) {
     var scanner = new InjectionScanner(new TextNormalizer(), new JTokkitTokenCountEstimator());
     var screener =
-        new DocumentScreener(scanner, new SensitiveDataRedactor(), new HiddenTextDetector());
+        new DocumentScreener(
+            scanner,
+            new SensitiveDataRedactor(),
+            new HiddenTextDetector(TestProperties.defaults()));
     return new DocumentLoaderService(properties, screener);
   }
 

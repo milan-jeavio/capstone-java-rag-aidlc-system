@@ -9,7 +9,9 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.util.stream.Collectors.toSet;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import com.capstone.rag.support.TestProperties;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -17,7 +19,7 @@ import org.junit.jupiter.api.Test;
 
 class HiddenTextDetectorTest {
 
-  private final HiddenTextDetector detector = new HiddenTextDetector();
+  private final HiddenTextDetector detector = new HiddenTextDetector(TestProperties.defaults());
 
   private Set<HiddenTextType> types(byte[] bytes, DocumentFormat format, String text) {
     return detector.detect(bytes, format, text).stream()
@@ -109,6 +111,49 @@ class HiddenTextDetectorTest {
         TestDocuments.replaceInZip(
             sizeZero, "ppt/slides/slide1.xml", "<a:r>", "<a:r><a:rPr sz=\"0\"/>");
     assertThat(types(patched, PPTX, "one")).containsExactly(PPTX_SIZE_ZERO);
+  }
+
+  @Test
+  void manySlidesTogetherPastTheTotalLimitAreRejected() {
+    byte[] pptx = TestDocuments.pptx(List.of("a", "b", "c", "d"), Set.of(), Map.of());
+    int oneSlide = slideBytes(pptx);
+    var limited = new HiddenTextDetector(oneSlide * 2L);
+    assertThatThrownBy(() -> limited.detect(pptx, PPTX, "a b c d"))
+        .isInstanceOf(DocumentSkippedException.class)
+        .extracting(e -> ((DocumentSkippedException) e).reason())
+        .isEqualTo(ReasonCode.TEXT_LIMIT_EXCEEDED);
+    assertThat(new HiddenTextDetector(oneSlide * 10L).detect(pptx, PPTX, "a b c d")).isEmpty();
+  }
+
+  private static int slideBytes(byte[] pptx) {
+    try (var zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(pptx))) {
+      for (var e = zip.getNextEntry(); e != null; e = zip.getNextEntry()) {
+        if (e.getName().equals("ppt/slides/slide1.xml")) {
+          return zip.readAllBytes().length;
+        }
+      }
+    } catch (java.io.IOException e) {
+      throw new IllegalStateException(e);
+    }
+    throw new IllegalStateException("no slide1");
+  }
+
+  @Test
+  void aLargeHtmlPageIsScannedInLinearTime() {
+    String page = "<p>some ordinary paragraph text</p>\n".repeat(20_000);
+    assertTimeoutPreemptively(
+        java.time.Duration.ofSeconds(5), () -> detector.detect(bytesOf(page), HTML, "x"));
+  }
+
+  @Test
+  void aHiddenElementIsStillFoundWithItsTextInALargePage() {
+    String page =
+        "<p>plain</p>".repeat(1000)
+            + "<div hidden>secret words</div>"
+            + "<p>plain</p>".repeat(1000);
+    assertThat(detector.detect(bytesOf(page), HTML, "x"))
+        .singleElement()
+        .satisfies(f -> assertThat(f.content()).isEqualTo("secret words"));
   }
 
   @Test

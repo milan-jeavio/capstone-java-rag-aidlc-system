@@ -231,6 +231,33 @@ class IngestionBatchServiceTest {
   }
 
   @Test
+  void aFileNameWithLineBreaksOrEscapesCannotForgeLogLines() {
+    Logger log = (Logger) LoggerFactory.getLogger(IngestionBatchService.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    log.addAppender(appender);
+    IngestionFile plain = corrupt("plain.pdf");
+    var hostile =
+        new FileSystemResource(((FileSystemResource) plain.file()).getPath()) {
+          @Override
+          public String getFilename() {
+            return "bad\r\n2026 ERROR forged\u2028line\u001b[31m.pdf";
+          }
+        };
+    try {
+      service.ingest(batch("local-files", null, new IngestionFile(hostile, "h", null)));
+    } finally {
+      log.detachAppender(appender);
+    }
+    assertThat(appender.list).isNotEmpty();
+    for (ILoggingEvent event : appender.list) {
+      assertThat(event.getFormattedMessage())
+          .contains("forged")
+          .doesNotContain("\r", "\n", "\u2028", "\u001b");
+    }
+  }
+
+  @Test
   void everyFileGetsExactlyOneAuditRecord() {
     Logger audit = (Logger) LoggerFactory.getLogger(IngestionAuditLogger.LOGGER_NAME);
     audit.setLevel(Level.INFO);

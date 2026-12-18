@@ -23,7 +23,10 @@ public final class SensitiveDataRedactor {
           Pattern.compile("\\bAKIA[A-Z0-9]{16}"),
           Pattern.compile("\\bBearer [A-Za-z0-9._~+/=-]{16,}"),
           Pattern.compile("\\beyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+"),
-          Pattern.compile("-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+          Pattern.compile(
+              "-----BEGIN ([A-Z ]*)PRIVATE KEY-----"
+                  + "(?:.*?-----END \\1PRIVATE KEY-----|(?:\\s*[A-Za-z0-9+/=]{16,})*)",
+              Pattern.DOTALL),
           Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*://[^\\s/:@]+:[^\\s/@]+@\\S+"));
   private static final Pattern KEY_VALUE =
       Pattern.compile(

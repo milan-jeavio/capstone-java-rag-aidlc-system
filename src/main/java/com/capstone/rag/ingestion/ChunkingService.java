@@ -96,10 +96,14 @@ public class ChunkingService {
     return windows;
   }
 
-  /** Largest word index whose window from word {@code from} fits the chunk size, or -1. */
+  /**
+   * Largest word index whose window from word {@code from} fits the chunk size, or -1. Every word
+   * costs at least one token, so a window never holds more than {@code chunkSize} words and the
+   * search never measures more than one window.
+   */
   private int lastFittingWord(String text, List<Span> words, int from) {
     int low = from - 1;
-    int high = words.size() - 1;
+    int high = Math.min(words.size() - 1, from + chunkSize - 1);
     while (low < high) {
       int mid = (low + high + 1) / 2;
       if (tokens(text, words.get(from).start(), words.get(mid).end()) <= chunkSize) {
@@ -141,9 +145,14 @@ public class ChunkingService {
     return pieces;
   }
 
+  /** Grows the probe by doubling, so the cost follows the piece that fits, not the whole word. */
   private int longestFit(String text, int pos, int limit) {
     int low = pos;
-    int high = limit;
+    int high = Math.min(limit, pos + chunkSize);
+    while (high < limit && tokens(text, pos, safeEnd(text, pos, high)) <= chunkSize) {
+      low = high;
+      high = (int) Math.min(limit, pos + 2L * (high - pos));
+    }
     while (low < high) {
       int mid = (low + high + 1) / 2;
       if (tokens(text, pos, safeEnd(text, pos, mid)) <= chunkSize) {

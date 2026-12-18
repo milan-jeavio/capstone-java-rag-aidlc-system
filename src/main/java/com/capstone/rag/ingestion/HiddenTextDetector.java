@@ -1,21 +1,24 @@
 package com.capstone.rag.ingestion;
 
+import com.capstone.rag.config.RagProperties;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 /** Finds text a reader cannot see (RAG-08) with JDK zip and regex checks only. */
 @Component
 final class HiddenTextDetector {
 
-  private static final int MAX_XML_ENTRY_BYTES = 50 * 1024 * 1024;
   private static final String ZERO_WIDTH_CHARS = "\u200B\u200C\u200D\u2060\uFEFF";
   private static final Pattern HTML_COMMENT = Pattern.compile("<!--(.*?)-->", Pattern.DOTALL);
   private static final Pattern HTML_ELEMENT =
@@ -44,14 +47,16 @@ final class HiddenTextDetector {
   private static final Pattern PPTX_TEXT =
       Pattern.compile("<a:t(?:\\s[^>]*)?>(.*?)</a:t>", Pattern.DOTALL);
 
-  private final int maxEntryBytes;
+  private final long maxTotalBytes;
 
-  HiddenTextDetector() {
-    this(MAX_XML_ENTRY_BYTES);
+  /** The decompressed XML read from one file may not pass {@code max-extracted-characters}. */
+  @Autowired
+  HiddenTextDetector(RagProperties properties) {
+    this(properties.ingestion().maxExtractedCharacters());
   }
 
-  HiddenTextDetector(int maxEntryBytes) {
-    this.maxEntryBytes = maxEntryBytes;
+  HiddenTextDetector(long maxTotalBytes) {
+    this.maxTotalBytes = maxTotalBytes;
   }
 
   /** {@code extractedText} is the page texts plus the metadata values, joined by newlines. */
@@ -77,15 +82,22 @@ final class HiddenTextDetector {
     while (comments.find()) {
       findings.add(new HiddenTextFinding(HiddenTextType.HTML_COMMENT, comments.group(1).trim()));
     }
+    String lower = html.toLowerCase(Locale.ROOT);
     Matcher elements = HTML_ELEMENT.matcher(html);
     while (elements.find()) {
       String attributes = elements.group(2) == null ? "" : elements.group(2);
-      String inner = innerText(html, elements.group(1), elements.end());
       Matcher style = STYLE_ATTRIBUTE.matcher(attributes);
-      if (style.find() && CSS_HIDDEN.matcher(styleValue(style)).find()) {
+      boolean cssHidden = style.find() && CSS_HIDDEN.matcher(styleValue(style)).find();
+      boolean attributeHidden =
+          HIDDEN_ATTRIBUTE.matcher(STYLE_ATTRIBUTE.matcher(attributes).replaceAll("")).find();
+      if (!cssHidden && !attributeHidden) {
+        continue;
+      }
+      String inner = innerText(html, lower, elements.group(1), elements.end());
+      if (cssHidden) {
         findings.add(new HiddenTextFinding(HiddenTextType.CSS_HIDDEN, inner));
       }
-      if (HIDDEN_ATTRIBUTE.matcher(STYLE_ATTRIBUTE.matcher(attributes).replaceAll("")).find()) {
+      if (attributeHidden) {
         findings.add(new HiddenTextFinding(HiddenTextType.HIDDEN_ATTRIBUTE, inner));
       }
     }
@@ -95,38 +107,43 @@ final class HiddenTextDetector {
     return style.group(1) != null ? style.group(1) : style.group(2);
   }
 
-  private String innerText(String html, String tagName, int from) {
-    int close = html.toLowerCase().indexOf("</" + tagName.toLowerCase() + ">", from);
+  private String innerText(String html, String lower, String tagName, int from) {
+    int close = lower.indexOf("</" + tagName.toLowerCase(Locale.ROOT) + ">", from);
     String inner = close < 0 ? html.substring(from) : html.substring(from, close);
     return TAG.matcher(inner).replaceAll("").trim();
   }
 
   private void detectDocx(byte[] bytes, List<HiddenTextFinding> findings) {
-    String xml = readEntry(bytes, Pattern.compile("word/document\\.xml"));
-    if (xml == null) {
-      return;
-    }
-    boolean hasBackground = xml.contains("<w:background");
-    Matcher runs = DOCX_RUN.matcher(xml);
-    while (runs.find()) {
-      String run = runs.group(1);
-      String text = textOf(DOCX_TEXT, run);
-      addIf(DOCX_VANISH.matcher(run).find(), HiddenTextType.DOCX_VANISH, text, findings);
-      addIf(DOCX_SIZE_ZERO.matcher(run).find(), HiddenTextType.DOCX_SIZE_ZERO, text, findings);
-      addIf(
-          !hasBackground && DOCX_WHITE.matcher(run).find(),
-          HiddenTextType.DOCX_WHITE_TEXT,
-          text,
-          findings);
-    }
+    forEachEntry(
+        bytes,
+        Pattern.compile("word/document\\.xml"),
+        xml -> {
+          boolean hasBackground = xml.contains("<w:background");
+          Matcher runs = DOCX_RUN.matcher(xml);
+          while (runs.find()) {
+            String run = runs.group(1);
+            String text = textOf(DOCX_TEXT, run);
+            addIf(DOCX_VANISH.matcher(run).find(), HiddenTextType.DOCX_VANISH, text, findings);
+            addIf(
+                DOCX_SIZE_ZERO.matcher(run).find(), HiddenTextType.DOCX_SIZE_ZERO, text, findings);
+            addIf(
+                !hasBackground && DOCX_WHITE.matcher(run).find(),
+                HiddenTextType.DOCX_WHITE_TEXT,
+                text,
+                findings);
+          }
+        });
   }
 
   private void detectPptx(byte[] bytes, List<HiddenTextFinding> findings) {
-    for (String xml : readEntries(bytes, SLIDE_ENTRY)) {
-      String text = textOf(PPTX_TEXT, xml);
-      addIf(SLIDE_HIDDEN.matcher(xml).find(), HiddenTextType.PPTX_HIDDEN_SLIDE, text, findings);
-      addIf(PPTX_SIZE_ZERO.matcher(xml).find(), HiddenTextType.PPTX_SIZE_ZERO, text, findings);
-    }
+    forEachEntry(
+        bytes,
+        SLIDE_ENTRY,
+        xml -> {
+          String text = textOf(PPTX_TEXT, xml);
+          addIf(SLIDE_HIDDEN.matcher(xml).find(), HiddenTextType.PPTX_HIDDEN_SLIDE, text, findings);
+          addIf(PPTX_SIZE_ZERO.matcher(xml).find(), HiddenTextType.PPTX_SIZE_ZERO, text, findings);
+        });
   }
 
   private void addIf(
@@ -145,30 +162,25 @@ final class HiddenTextDetector {
     return text.toString();
   }
 
-  private String readEntry(byte[] bytes, Pattern name) {
-    List<String> entries = readEntries(bytes, name);
-    return entries.isEmpty() ? null : entries.get(0);
-  }
-
-  private List<String> readEntries(byte[] bytes, Pattern name) {
-    List<String> contents = new ArrayList<>();
+  /**
+   * Hands each matching entry to {@code action} one at a time, so only one is in memory. The bytes
+   * read across all entries are counted against {@code maxTotalBytes}.
+   */
+  private void forEachEntry(byte[] bytes, Pattern name, Consumer<String> action) {
+    long remaining = maxTotalBytes;
     try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
       for (ZipEntry entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
         if (name.matcher(entry.getName()).matches()) {
-          contents.add(readCapped(zip));
+          byte[] data = zip.readNBytes((int) Math.min(Integer.MAX_VALUE - 8L, remaining + 1));
+          if (data.length > remaining) {
+            throw new DocumentSkippedException(ReasonCode.TEXT_LIMIT_EXCEEDED, null);
+          }
+          remaining -= data.length;
+          action.accept(new String(data, StandardCharsets.UTF_8));
         }
       }
     } catch (IOException e) {
       throw new DocumentSkippedException(ReasonCode.PARSE_FAILED, e);
     }
-    return contents;
-  }
-
-  private String readCapped(ZipInputStream zip) throws IOException {
-    byte[] data = zip.readNBytes(maxEntryBytes + 1);
-    if (data.length > maxEntryBytes) {
-      throw new DocumentSkippedException(ReasonCode.TEXT_LIMIT_EXCEEDED, null);
-    }
-    return new String(data, StandardCharsets.UTF_8);
   }
 }

@@ -16,7 +16,8 @@ final class IngestionFixture {
     TokenCountEstimator estimator = new JTokkitTokenCountEstimator();
     var scanner = new InjectionScanner(new TextNormalizer(), estimator);
     var screener =
-        new DocumentScreener(scanner, new SensitiveDataRedactor(), new HiddenTextDetector());
+        new DocumentScreener(
+            scanner, new SensitiveDataRedactor(), new HiddenTextDetector(properties));
     var loader = new DocumentLoaderService(properties, screener);
     var chunker =
         new ChunkingService(

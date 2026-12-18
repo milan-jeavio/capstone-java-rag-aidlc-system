@@ -105,7 +105,7 @@ public class IngestionBatchService {
           new FileOutcome(file.documentId(), name, FileStatus.CHUNKED, chunks, List.of());
       return new Attempt(outcome, loaded.contentHash(), loaded.report());
     } catch (DocumentSkippedException e) {
-      LOG.warn("Skipped file {} ({}): {}", name, file.documentId(), e.reason());
+      LOG.warn("Skipped file {} ({}): {}", logSafe(name), logSafe(file.documentId()), e.reason());
       return skipped(file, name, e.reason());
     } catch (DocumentQuarantinedException e) {
       return quarantined(file, name, e, loaded);
@@ -118,6 +118,11 @@ public class IngestionBatchService {
     }
   }
 
+  /** File names come from the source: control and line-separator characters cannot reach a log. */
+  private static String logSafe(String name) {
+    return name.replaceAll("[\\p{Cntrl}\\u0085\\u2028\\u2029]", "_");
+  }
+
   private Attempt skipped(IngestionFile file, String name, ReasonCode reason) {
     FileOutcome outcome =
         new FileOutcome(
@@ -128,7 +133,7 @@ public class IngestionBatchService {
   private Attempt quarantined(
       IngestionFile file, String name, DocumentQuarantinedException e, LoadedDocument loaded) {
     List<String> codes = e.reasons().stream().map(ReasonCode::name).toList();
-    LOG.warn("Quarantined file {} ({}): {}", name, file.documentId(), codes);
+    LOG.warn("Quarantined file {} ({}): {}", logSafe(name), logSafe(file.documentId()), codes);
     FileOutcome outcome =
         new FileOutcome(file.documentId(), name, FileStatus.QUARANTINED, List.of(), codes);
     String hash =

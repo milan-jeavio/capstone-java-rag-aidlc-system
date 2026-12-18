@@ -70,6 +70,22 @@ class SensitiveDataRedactorTest {
   }
 
   @Test
+  void aPrivateKeyBlockIsRedactedWholeNotJustItsHeader() {
+    RedactionResult r = redactor.redact("before " + FakeSecrets.pemBlock() + " after");
+    assertThat(r.text()).isEqualTo("before [REDACTED:SECRET] after");
+    assertThat(r.countsByType()).containsEntry(SECRET, 1);
+  }
+
+  @Test
+  void aPrivateKeyBlockWithoutAnEndLineLosesItsBodyToo() {
+    RedactionResult r = redactor.redact("before\n" + FakeSecrets.pemBlockWithoutEnd() + "\nafter");
+    for (String line : FakeSecrets.pemBodyLines()) {
+      assertThat(r.text()).doesNotContain(line);
+    }
+    assertThat(r.text()).contains("[REDACTED:SECRET]").endsWith("after");
+  }
+
+  @Test
   void highEntropyKeyValueIsRedactedButPlainWordsAreNot() {
     RedactionResult r = redactor.redact(FakeSecrets.entropyKeyValue());
     assertThat(r.countsByType()).containsEntry(SECRET, 1);

@@ -53,7 +53,59 @@ class ChunkingServiceTest {
     var scanner = new InjectionScanner(new TextNormalizer(), estimator);
     return new DocumentLoaderService(
         TestProperties.defaults(),
-        new DocumentScreener(scanner, new SensitiveDataRedactor(), new HiddenTextDetector()));
+        new DocumentScreener(
+            scanner,
+            new SensitiveDataRedactor(),
+            new HiddenTextDetector(TestProperties.defaults())));
+  }
+
+  /** Records the longest text it was asked to count. */
+  private static final class RecordingEstimator implements TokenCountEstimator {
+    private final TokenCountEstimator delegate;
+    int longest;
+    long total;
+
+    RecordingEstimator(TokenCountEstimator delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public int estimate(String text) {
+      longest = Math.max(longest, text.length());
+      total += text.length();
+      return delegate.estimate(text);
+    }
+
+    @Override
+    public int estimate(org.springframework.ai.content.MediaContent content) {
+      return delegate.estimate(content);
+    }
+
+    @Override
+    public int estimate(Iterable<org.springframework.ai.content.MediaContent> contents) {
+      return delegate.estimate(contents);
+    }
+  }
+
+  @Test
+  void aLongPageIsMeasuredOneWindowAtATime() {
+    var recording = new RecordingEstimator(estimator);
+    var chunks =
+        chunker(recording, TestProperties.defaults()).chunk(page(TestDocuments.words(60_000)));
+    assertThat(chunks).hasSizeGreaterThan(100);
+    assertThat(recording.longest).isLessThan(20_000);
+  }
+
+  @Test
+  void aSingleHugeWordIsMeasuredOneWindowAtATime() {
+    var recording = new RecordingEstimator(estimator);
+    String word = "qzxv".repeat(75_000);
+    String text = "start " + word + " end";
+    var chunks = chunker(recording, TestProperties.defaults()).chunk(page(text));
+    assertThat(String.join("", chunks.stream().map(Document::getText).toList()))
+        .contains("start")
+        .contains("end");
+    assertThat(recording.total).as("characters counted").isLessThan(40L * text.length());
   }
 
   @Test
