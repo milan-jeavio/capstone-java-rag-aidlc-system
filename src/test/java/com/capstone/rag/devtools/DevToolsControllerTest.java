@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.springframework.ai.document.Document;
 import org.springframework.ai.vectorstore.SearchRequest;
@@ -36,7 +37,12 @@ import org.springframework.test.web.servlet.MvcResult;
 
 @WebMvcTest(DevToolsController.class)
 @ActiveProfiles("local")
-@Import({DevToolsService.class, GlobalExceptionHandler.class, RequestIdFilter.class})
+@Import({
+  DevToolsService.class,
+  GlobalExceptionHandler.class,
+  RequestIdFilter.class,
+  LocalHostOnlyConfig.class
+})
 @EnableConfigurationProperties(RagProperties.class)
 @ExtendWith(OutputCaptureExtension.class)
 class DevToolsControllerTest {
@@ -219,6 +225,27 @@ class DevToolsControllerTest {
     mvc.perform(get("/internal/dev/vectors").param("query", "q"))
         .andExpect(status().isInternalServerError())
         .andExpect(jsonPath("$.error.code").value("INTERNAL_ERROR"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"evil.example.com", "evil.example.com:8080", "127.0.0.1.evil.com", "10.0.0.5"})
+  void foreignHostHeaderIsRejectedWith404WithoutSearching(String host) throws Exception {
+    mvc.perform(get("/internal/dev/vectors").param("query", "q").header("Host", host))
+        .andExpect(status().isNotFound())
+        .andExpect(jsonPath("$.error.code").value("NOT_FOUND"));
+    mvc.perform(get("/internal/dev/embedding-model").header("Host", host))
+        .andExpect(status().isNotFound());
+    verifyNoInteractions(vectorStore);
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"127.0.0.1", "127.0.0.1:8080", "localhost", "localhost:9090", "LOCALHOST"})
+  void loopbackHostHeaderIsAccepted(String host) throws Exception {
+    when(vectorStore.similaritySearch(any(SearchRequest.class))).thenReturn(List.of());
+    mvc.perform(get("/internal/dev/vectors").param("query", "q").header("Host", host))
+        .andExpect(status().isOk());
   }
 
   @Test
