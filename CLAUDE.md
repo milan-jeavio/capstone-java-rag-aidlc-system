@@ -46,7 +46,17 @@ Set in `src/main/resources/application.yml`; secrets are environment references 
 | `retrieval` | QueryEmbeddingService, RetrievalService | `docs/specs/components/05`, `06` | `src/main/java/com/capstone/rag/retrieval/CLAUDE.md` |
 | `generation` | ContextBuilderService, GenerationService | `docs/specs/components/07`, `08` | `src/main/java/com/capstone/rag/generation/CLAUDE.md` |
 | `devtools` | local debugging endpoints (built) | design `TKT-1-project-foundation-design.md` | `src/main/java/com/capstone/rag/devtools/CLAUDE.md` |
+| `security` | TextNormalizer, InjectionScanner (versioned pattern library), SensitiveDataRedactor; shared by ingestion, retrieval and generation | n/a | n/a |
 | `config`, `error`, `web` | typed properties, error envelope and advice, request ID filter | n/a | n/a |
+
+## Ingestion settings
+
+Set in `application.yml`, bound by `RagProperties`:
+
+- `rag.ingestion.max-file-size`, `rag.ingestion.max-extracted-characters`, `rag.ingestion.max-batch-files`
+- `rag.ingestion.connectors.<id>.origin`: the connector allowlist
+- `rag.ingestion.default-tags.tenant-id`, `.sensitivity-label`, `.allowed-roles`
+- `rag.security.boundary-scan-tokens` and `rag.security.injection-density-threshold`
 
 ## Chunking defaults
 

@@ -7,6 +7,10 @@ import org.springframework.http.HttpStatus;
 public class ValidationException extends AppException {
 
   public ValidationException(String message, List<FieldIssue> details) {
-    super(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", message, details, null);
+    this(message, details, null);
+  }
+
+  public ValidationException(String message, List<FieldIssue> details, Throwable cause) {
+    super(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR", message, details, cause);
   }
 }
