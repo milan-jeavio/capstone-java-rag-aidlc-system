@@ -32,20 +32,26 @@ flowchart LR
 ```mermaid
 sequenceDiagram
   participant Admin
+  participant BS as IngestionBatchService
   participant DL as DocumentLoaderService
+  participant SC as Screening (hidden text, scan, redact)
   participant CH as ChunkingService
   participant VS as VectorStoreService
   participant EM as EmbeddingService
   participant DB as PGVector
-  Admin->>DL: file
-  DL->>CH: Documents (text + metadata)
+  Admin->>BS: batch (connector, files)
+  BS->>DL: each file (origin and checksum checked)
+  DL->>SC: pages
+  SC-->>DL: cleaned, redacted pages or quarantine
+  DL->>CH: Documents (text + metadata + access tags)
+  CH->>CH: chunk scans (tags, injection, density, boundaries)
   CH->>VS: chunks (512 tokens, 50 overlap)
   VS->>EM: embed(texts)
   EM-->>VS: vectors (768)
   VS->>DB: delete old chunks, insert new (one transaction)
 ```
 
-A file is parsed with Tika, split into overlapping chunks, embedded and stored. Re-ingesting a document replaces its chunks in one transaction, so a failure keeps the old chunks. A corrupt file in a batch is logged by name and skipped.
+A file is parsed with Tika, screened (hidden text, injection scan, PII and secret redaction), split into overlapping chunks that are screened again, embedded and stored. `IngestionBatchService` runs the batch file by file and writes one audit record per file; a file that is corrupt, unsupported or quarantined is skipped or held and the rest carry on. Re-ingesting a document replaces its chunks in one transaction, so a failure keeps the old chunks. A corrupt file in a batch is logged by name and skipped.
 
 ## Query flow (TKT-4, TKT-5)
 
