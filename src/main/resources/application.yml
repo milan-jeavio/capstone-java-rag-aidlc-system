@@ -1,0 +1,76 @@
+# Non-secret defaults. Secrets come from the environment only: GEMINI_API_KEY, POSTGRES_PASSWORD.
+# Spring AI 2.1.1 property names below were read from the spring-configuration-metadata.json of
+# spring-ai-autoconfigure-model-google-genai and spring-ai-autoconfigure-vector-store-pgvector,
+# which is generated from the Spring AI 2.x reference's configuration properties.
+rag:
+  embedding:
+    model: gemini-embedding-001
+    dimensions: 768
+  chunking:
+    chunk-size: 512
+    overlap: 50
+  retrieval:
+    top-k: 5
+    similarity-threshold: 0.75
+  generation:
+    model: gemini-2.5-flash
+    temperature: 0.1
+  devtools:
+    max-query-length: 1000
+    max-top-k: 20
+
+spring:
+  application:
+    name: rag
+  datasource:
+    url: jdbc:postgresql://localhost:5432/rag
+    username: ${POSTGRES_USER:rag}
+    password: ${POSTGRES_PASSWORD}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    placeholders:
+      embedding_dimensions: ${rag.embedding.dimensions}
+  jackson:
+    deserialization:
+      fail-on-unknown-properties: true
+  ai:
+    google:
+      genai:
+        # spring.ai.google.genai.api-key (Google GenAI connection properties)
+        api-key: ${GEMINI_API_KEY}
+        chat:
+          # spring.ai.google.genai.chat.model / .temperature (chat properties)
+          model: ${rag.generation.model}
+          temperature: ${rag.generation.temperature}
+        embedding:
+          # spring.ai.google.genai.embedding.text.model / .dimensions (embedding properties)
+          text:
+            model: ${rag.embedding.model}
+            dimensions: ${rag.embedding.dimensions}
+    vectorstore:
+      pgvector:
+        # spring.ai.vectorstore.pgvector.* (PGVector store properties)
+        initialize-schema: false
+        table-name: document_chunks
+        dimensions: ${rag.embedding.dimensions}
+        distance-type: COSINE_DISTANCE
+        index-type: HNSW
+
+server:
+  server-header: ""
+  error:
+    include-stacktrace: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: ""
+
+logging:
+  structured:
+    format:
+      console: ecs

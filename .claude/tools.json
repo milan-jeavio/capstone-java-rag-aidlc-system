@@ -1,0 +1,10 @@
+{ "tools": [
+  { "name": "check_pgvector", "description": "Table stats for document_chunks in the local PGVector container",
+    "command": "bash scripts/tools/check-pgvector.sh", "args": [],
+    "returns": "{table,rowCount,documentCount,tableSize,indexes[],embeddingDimensions,extensionVersion}" },
+  { "name": "query_vectors", "description": "Top-k chunks with similarity scores for a debugging query (app must run with profile local)",
+    "command": "bash scripts/tools/query-vectors.sh", "args": [ { "name": "query", "required": true }, { "name": "topK", "required": false, "default": 5 } ],
+    "returns": "the /internal/dev/vectors response" },
+  { "name": "get_embedding_model_info", "description": "Configured Gemini embedding model name and dimensions (app must run with profile local)",
+    "command": "bash scripts/tools/get-embedding-model-info.sh", "args": [],
+    "returns": "the /internal/dev/embedding-model response" } ] }
