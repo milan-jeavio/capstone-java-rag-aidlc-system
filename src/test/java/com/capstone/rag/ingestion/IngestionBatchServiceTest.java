@@ -258,6 +258,36 @@ class IngestionBatchServiceTest {
   }
 
   @Test
+  void aDocumentIdWithLineBreaksCannotForgeTheUnexpectedErrorLogLine() {
+    Logger log = (Logger) LoggerFactory.getLogger(IngestionBatchService.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    log.addAppender(appender);
+    Resource broken =
+        new FileSystemResource(dir.resolve("y.pdf")) {
+          @Override
+          public InputStream getInputStream() throws IOException {
+            throw new IllegalStateException("x");
+          }
+        };
+    try {
+      service.ingest(
+          batch(
+              "local-files",
+              null,
+              new IngestionFile(broken, "id\r\n2026 ERROR forged\u2028line\u001b[31m", null)));
+    } finally {
+      log.detachAppender(appender);
+    }
+    assertThat(appender.list).isNotEmpty();
+    for (ILoggingEvent event : appender.list) {
+      assertThat(event.getFormattedMessage())
+          .contains("forged")
+          .doesNotContain("\r", "\n", "\u2028", "\u001b");
+    }
+  }
+
+  @Test
   void everyFileGetsExactlyOneAuditRecord() {
     Logger audit = (Logger) LoggerFactory.getLogger(IngestionAuditLogger.LOGGER_NAME);
     audit.setLevel(Level.INFO);

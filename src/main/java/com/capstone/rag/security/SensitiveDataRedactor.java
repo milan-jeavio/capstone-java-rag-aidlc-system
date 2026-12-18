@@ -16,23 +16,27 @@ import org.springframework.stereotype.Component;
 @Component
 public final class SensitiveDataRedactor {
 
-  private static final List<Pattern> SECRET_FORMATS =
+  // Every pattern here must cost time proportional to its input on hostile text: no unbounded
+  // quantifier may start at every position of a long run (a page of "a+a+a+" or "eyJ-eyJ-").
+  private static final List<Pattern> FORMATS_BEFORE_JWT =
       List.of(
           Pattern.compile("\\bsk-\\w{20,}"),
           Pattern.compile("\\bghp_[A-Za-z0-9]{36,}"),
           Pattern.compile("\\bAKIA[A-Z0-9]{16}"),
-          Pattern.compile("\\bBearer [A-Za-z0-9._~+/=-]{16,}"),
-          Pattern.compile("\\beyJ[\\w-]+\\.[\\w-]+\\.[\\w-]+"),
+          Pattern.compile("\\bBearer [A-Za-z0-9._~+/=-]{16,}"));
+  private static final Pattern JWT_START = Pattern.compile("\\beyJ");
+  private static final List<Pattern> FORMATS_AFTER_JWT =
+      List.of(
           Pattern.compile(
               "-----BEGIN ([A-Z ]*)PRIVATE KEY-----"
-                  + "(?:.*?-----END \\1PRIVATE KEY-----|(?:\\s*[A-Za-z0-9+/=]{16,})*)",
-              Pattern.DOTALL),
-          Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*://[^\\s/:@]+:[^\\s/@]+@\\S+"));
+                  + "(?:(?:(?!-----)[\\s\\S])*+-----END \\1PRIVATE KEY-----"
+                  + "|(?:\\s*[A-Za-z0-9+/=]{16,})*)"),
+          Pattern.compile("[A-Za-z][A-Za-z0-9+.-]{0,31}://[^\\s/:@]+:[^\\s/@]+@\\S+"));
   private static final Pattern KEY_VALUE =
       Pattern.compile(
           "(?i)(?:key|token|secret|password|passwd|pwd|auth)\\s*[:=]\\s*([^\\s\\[]{20,})");
   private static final Pattern EMAIL_PATTERN =
-      Pattern.compile("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}");
+      Pattern.compile("[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\\.[A-Za-z]{2,}");
   private static final Pattern IBAN_PATTERN =
       Pattern.compile("\\b[A-Z]{2}\\d{2}(?: ?[A-Z0-9]){11,30}\\b");
   private static final Pattern CARD_PATTERN = Pattern.compile("\\b\\d(?:[ -]?\\d){12,18}\\b");
@@ -41,6 +45,8 @@ public final class SensitiveDataRedactor {
   private static final Pattern US_PHONE =
       Pattern.compile("(?<!\\d)\\(?\\d{3}\\)?[ .-]\\d{3}[ .-]\\d{4}(?!\\d)");
 
+  private static final int JWT_PREFIX_LENGTH = 3;
+  private static final int JWT_SEGMENTS = 3;
   private static final double MIN_SECRET_ENTROPY = 4.0;
   private static final int MIN_CARD_DIGITS = 13;
   private static final int MIN_PHONE_DIGITS = 9;
@@ -70,10 +76,70 @@ public final class SensitiveDataRedactor {
 
   private String redactSecrets(String text, Map<SensitiveEntityType, Integer> counts) {
     String out = text;
-    for (Pattern format : SECRET_FORMATS) {
+    for (Pattern format : FORMATS_BEFORE_JWT) {
+      out = replace(out, format, m -> true, SensitiveEntityType.SECRET, counts);
+    }
+    out = redactJwts(out, counts);
+    for (Pattern format : FORMATS_AFTER_JWT) {
       out = replace(out, format, m -> true, SensitiveEntityType.SECRET, counts);
     }
     return redactHighEntropyValues(out, counts);
+  }
+
+  /**
+   * {@code eyJ<seg>.<seg>.<seg>} with segments of {@code [\w-]}. Done by hand because the regex
+   * form rescans the same run from every {@code eyJ} in it. After a failed attempt the scan resumes
+   * at the end of the first segment, which every later start inside that run would only repeat.
+   */
+  private String redactJwts(String text, Map<SensitiveEntityType, Integer> counts) {
+    Matcher start = JWT_START.matcher(text).useTransparentBounds(true).useAnchoringBounds(false);
+    StringBuilder out = new StringBuilder();
+    int last = 0;
+    int from = 0;
+    while (from < text.length() && start.region(from, text.length()).find()) {
+      int begin = start.start();
+      int firstEnd = segmentEnd(text, begin + JWT_PREFIX_LENGTH);
+      int end = jwtEnd(text, begin + JWT_PREFIX_LENGTH, firstEnd);
+      if (end < 0) {
+        from = Math.max(begin + 1, firstEnd);
+        continue;
+      }
+      out.append(text, last, begin).append(marker(SensitiveEntityType.SECRET));
+      last = end;
+      from = end;
+      counts.merge(SensitiveEntityType.SECRET, 1, Integer::sum);
+    }
+    return out.append(text.substring(last)).toString();
+  }
+
+  /** End of the third segment, or -1 when the text from {@code first} is not a JWT. */
+  private static int jwtEnd(String text, int first, int firstEnd) {
+    int end = firstEnd;
+    int segmentStart = first;
+    for (int segment = 1; segment < JWT_SEGMENTS; segment++) {
+      if (end == segmentStart || end >= text.length() || text.charAt(end) != '.') {
+        return -1;
+      }
+      segmentStart = end + 1;
+      end = segmentEnd(text, segmentStart);
+    }
+    return end == segmentStart ? -1 : end;
+  }
+
+  private static int segmentEnd(String text, int from) {
+    int i = from;
+    while (i < text.length() && isSegmentChar(text.charAt(i))) {
+      i++;
+    }
+    return i;
+  }
+
+  private static boolean isSegmentChar(char c) {
+    return c == '-'
+        || c == '_'
+        || (c >= '0' && c <= '9')
+        || (c >= 'a' && c <= 'z')
+        || (c >= 'A' && c <= 'Z');
   }
 
   private String redactHighEntropyValues(String text, Map<SensitiveEntityType, Integer> counts) {

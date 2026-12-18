@@ -112,7 +112,7 @@ public class IngestionBatchService {
     } catch (Exception e) {
       LOG.error(
           "Unexpected error ingesting documentId={} type={}",
-          file.documentId(),
+          logSafe(file.documentId()),
           e.getClass().getSimpleName());
       return skipped(file, name, ReasonCode.INTERNAL_ERROR);
     }

@@ -6,8 +6,10 @@ import static com.capstone.rag.security.SensitiveEntityType.IBAN;
 import static com.capstone.rag.security.SensitiveEntityType.SECRET;
 import static com.capstone.rag.security.SensitiveEntityType.SSN;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
 import com.capstone.rag.support.FakeSecrets;
+import java.time.Duration;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 
@@ -83,6 +85,51 @@ class SensitiveDataRedactorTest {
       assertThat(r.text()).doesNotContain(line);
     }
     assertThat(r.text()).contains("[REDACTED:SECRET]").endsWith("after");
+  }
+
+  @Test
+  void manyPrivateKeyHeadersWithoutAnEndLineAreRedactedInLinearTime() {
+    String text = (FakeSecrets.pemHeader() + " ordinary words follow here\n").repeat(10_000);
+    RedactionResult r =
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> redactor.redact(text));
+    assertThat(r.text()).doesNotContain("PRIVATE KEY");
+    assertThat(r.countsByType()).containsEntry(SECRET, 10_000);
+  }
+
+  @Test
+  void aPrivateKeyBlockStopsAtItsOwnEndLineAndLeavesLaterTextAlone() {
+    String text =
+        FakeSecrets.pemBlock() + "\nkeep this sentence\n" + FakeSecrets.pemBlockWithoutEnd();
+    RedactionResult r = redactor.redact(text);
+    assertThat(r.text()).isEqualTo("[REDACTED:SECRET]\nkeep this sentence\n[REDACTED:SECRET]");
+  }
+
+  @Test
+  void tokenLookalikesWithoutTheRestOfTheShapeAreScannedInLinearTime() {
+    List<String> hostile =
+        List.of(
+            "eyJ-".repeat(20_000),
+            "eyJa.b-eyJa.b-".repeat(5_000),
+            "a+".repeat(20_000) + "://",
+            "a".repeat(20_000) + "@",
+            "a.".repeat(10_000) + "@",
+            "a@" + "b.".repeat(10_000));
+    for (String text : hostile) {
+      assertTimeoutPreemptively(Duration.ofSeconds(5), () -> redactor.redact(text));
+    }
+  }
+
+  @Test
+  void aJwtAfterAHyphenatedWordIsStillRedacted() {
+    RedactionResult r = redactor.redact("session-" + FakeSecrets.jwt() + " end");
+    assertThat(r.text()).doesNotContain("c2lnbmF0dXJl").contains("[REDACTED:SECRET]");
+    assertThat(r.countsByType()).containsEntry(SECRET, 1);
+  }
+
+  @Test
+  void aSchemeWithLeadingDigitsStillGetsItsCredentialsRedacted() {
+    String url = "1" + FakeSecrets.connectionStringWithCredentials();
+    assertThat(redactor.redact(url).countsByType()).containsEntry(SECRET, 1);
   }
 
   @Test

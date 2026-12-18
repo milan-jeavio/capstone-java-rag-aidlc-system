@@ -20,9 +20,6 @@ import org.springframework.stereotype.Component;
 final class HiddenTextDetector {
 
   private static final String ZERO_WIDTH_CHARS = "\u200B\u200C\u200D\u2060\uFEFF";
-  private static final Pattern HTML_COMMENT = Pattern.compile("<!--(.*?)-->", Pattern.DOTALL);
-  private static final Pattern HTML_ELEMENT =
-      Pattern.compile("<([a-zA-Z][a-zA-Z0-9]*)(\\s[^>]*)?>", Pattern.DOTALL);
   private static final Pattern STYLE_ATTRIBUTE =
       Pattern.compile("style\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')", Pattern.CASE_INSENSITIVE);
   private static final Pattern CSS_HIDDEN =
@@ -31,25 +28,25 @@ final class HiddenTextDetector {
           Pattern.CASE_INSENSITIVE);
   private static final Pattern HIDDEN_ATTRIBUTE =
       Pattern.compile("(?:^|\\s)hidden(?:\\s|=|/|$)", Pattern.CASE_INSENSITIVE);
-  private static final Pattern TAG = Pattern.compile("<[^>]*>");
-  private static final Pattern DOCX_RUN =
-      Pattern.compile("<w:r(?:\\s[^>]*)?>(.*?)</w:r>", Pattern.DOTALL);
-  private static final Pattern DOCX_VANISH =
-      Pattern.compile("<w:vanish(?![^>]*w:val=\"(?:0|false)\")[^>]*/?>");
-  private static final Pattern DOCX_SIZE_ZERO = Pattern.compile("<w:sz\\s+w:val=\"0\"\\s*/?>");
+  private static final Pattern DOCX_SIZE_ZERO = Pattern.compile("\\s+w:val=\"0\"\\s*/?");
   private static final Pattern DOCX_WHITE =
-      Pattern.compile("<w:color\\s+w:val=\"ffffff\"", Pattern.CASE_INSENSITIVE);
-  private static final Pattern DOCX_TEXT =
-      Pattern.compile("<w:t(?:\\s[^>]*)?>(.*?)</w:t>", Pattern.DOTALL);
+      Pattern.compile("\\s+w:val=\"ffffff\"", Pattern.CASE_INSENSITIVE);
   private static final Pattern SLIDE_ENTRY = Pattern.compile("ppt/slides/slide\\d+\\.xml");
-  private static final Pattern SLIDE_HIDDEN = Pattern.compile("<p:sld\\b[^>]*\\sshow=\"0\"");
-  private static final Pattern PPTX_SIZE_ZERO = Pattern.compile("<a:rPr\\b[^>]*\\ssz=\"0\"");
-  private static final Pattern PPTX_TEXT =
-      Pattern.compile("<a:t(?:\\s[^>]*)?>(.*?)</a:t>", Pattern.DOTALL);
+  private static final Pattern SLIDE_HIDDEN = Pattern.compile("\\sshow=\"0\"");
+  private static final Pattern PPTX_SIZE_ZERO = Pattern.compile("\\ssz=\"0\"");
+
+  /**
+   * One opening tag. Tags are found with {@code indexOf} and never with a pattern that runs to a
+   * closing character, so a page full of unclosed tags costs one pass, not one pass per tag.
+   */
+  private record Tag(String name, String attributes, int end) {}
 
   private final long maxTotalBytes;
 
-  /** The decompressed XML read from one file may not pass {@code max-extracted-characters}. */
+  /**
+   * The decompressed XML read from one file, and the text spans scanned in one HTML page, may not
+   * pass {@code max-extracted-characters}.
+   */
   @Autowired
   HiddenTextDetector(RagProperties properties) {
     this(properties.ingestion().maxExtractedCharacters());
@@ -78,22 +75,35 @@ final class HiddenTextDetector {
   }
 
   private void detectHtml(String html, List<HiddenTextFinding> findings) {
-    Matcher comments = HTML_COMMENT.matcher(html);
-    while (comments.find()) {
-      findings.add(new HiddenTextFinding(HiddenTextType.HTML_COMMENT, comments.group(1).trim()));
+    int start = html.indexOf("<!--");
+    while (start >= 0) {
+      int end = html.indexOf("-->", start + 4);
+      String body = end < 0 ? html.substring(start + 4) : html.substring(start + 4, end);
+      findings.add(new HiddenTextFinding(HiddenTextType.HTML_COMMENT, body.trim()));
+      if (end < 0) {
+        break; // an unclosed comment hides the rest of the page, as in a browser
+      }
+      start = html.indexOf("<!--", end + 3);
     }
     String lower = html.toLowerCase(Locale.ROOT);
-    Matcher elements = HTML_ELEMENT.matcher(html);
-    while (elements.find()) {
-      String attributes = elements.group(2) == null ? "" : elements.group(2);
-      Matcher style = STYLE_ATTRIBUTE.matcher(attributes);
+    long scanned = 0;
+    int pos = 0;
+    for (Tag tag = nextTag(html, pos); tag != null; tag = nextTag(html, pos)) {
+      pos = tag.end();
+      Matcher style = STYLE_ATTRIBUTE.matcher(tag.attributes());
       boolean cssHidden = style.find() && CSS_HIDDEN.matcher(styleValue(style)).find();
       boolean attributeHidden =
-          HIDDEN_ATTRIBUTE.matcher(STYLE_ATTRIBUTE.matcher(attributes).replaceAll("")).find();
+          HIDDEN_ATTRIBUTE.matcher(STYLE_ATTRIBUTE.matcher(tag.attributes()).replaceAll("")).find();
       if (!cssHidden && !attributeHidden) {
         continue;
       }
-      String inner = innerText(html, lower, elements.group(1), elements.end());
+      int close = lower.indexOf("</" + tag.name().toLowerCase(Locale.ROOT) + ">", pos);
+      int stop = close < 0 ? html.length() : Math.min(close, html.length());
+      scanned += stop - pos;
+      if (scanned > maxTotalBytes) {
+        throw new DocumentSkippedException(ReasonCode.TEXT_LIMIT_EXCEEDED, null);
+      }
+      String inner = stripTags(html.substring(pos, stop)).trim();
       if (cssHidden) {
         findings.add(new HiddenTextFinding(HiddenTextType.CSS_HIDDEN, inner));
       }
@@ -107,10 +117,74 @@ final class HiddenTextDetector {
     return style.group(1) != null ? style.group(1) : style.group(2);
   }
 
-  private String innerText(String html, String lower, String tagName, int from) {
-    int close = lower.indexOf("</" + tagName.toLowerCase(Locale.ROOT) + ">", from);
-    String inner = close < 0 ? html.substring(from) : html.substring(from, close);
-    return TAG.matcher(inner).replaceAll("").trim();
+  /** Removes {@code <...>} spans; a {@code <} with no later {@code >} stays as text. */
+  private static String stripTags(String text) {
+    StringBuilder out = new StringBuilder(text.length());
+    int i = 0;
+    while (true) {
+      int open = text.indexOf('<', i);
+      int close = open < 0 ? -1 : text.indexOf('>', open + 1);
+      if (close < 0) {
+        return out.append(text, i, text.length()).toString();
+      }
+      out.append(text, i, open);
+      i = close + 1;
+    }
+  }
+
+  /** The next complete opening tag at or after {@code from}, or null when none is left. */
+  private static Tag nextTag(String text, int from) {
+    int open = text.indexOf('<', from);
+    while (open >= 0) {
+      int nameEnd = open + 1;
+      if (nameEnd < text.length() && Character.isLetter(text.charAt(nameEnd))) {
+        while (nameEnd < text.length() && isNameChar(text.charAt(nameEnd))) {
+          nameEnd++;
+        }
+        char after = nameEnd < text.length() ? text.charAt(nameEnd) : 0;
+        if (after == '>' || after == '/' || Character.isWhitespace(after)) {
+          int close = text.indexOf('>', nameEnd);
+          if (close < 0) {
+            return null; // nothing after this can be closed either
+          }
+          return new Tag(
+              text.substring(open + 1, nameEnd), text.substring(nameEnd, close), close + 1);
+        }
+      }
+      open = text.indexOf('<', open + 1);
+    }
+    return null;
+  }
+
+  private static boolean isNameChar(char c) {
+    return Character.isLetterOrDigit(c) || c == ':' || c == '_' || c == '-' || c == '.';
+  }
+
+  /**
+   * Bodies of the {@code <tagName>} elements, in order. An element with no closing tag ends the
+   * walk: no later one can close either.
+   */
+  private static List<String> bodies(String xml, String tagName) {
+    String close = "</" + tagName + ">";
+    List<String> bodies = new ArrayList<>();
+    int pos = 0;
+    for (Tag tag = nextTag(xml, pos); tag != null; tag = nextTag(xml, pos)) {
+      pos = tag.end();
+      if (!tag.name().equals(tagName) || tag.attributes().endsWith("/")) {
+        continue;
+      }
+      int end = xml.indexOf(close, pos);
+      if (end < 0) {
+        break;
+      }
+      bodies.add(xml.substring(pos, end));
+      pos = end + close.length();
+    }
+    return bodies;
+  }
+
+  private static String textOf(String xml, String textTag) {
+    return String.join("", bodies(xml, textTag));
   }
 
   private void detectDocx(byte[] bytes, List<HiddenTextFinding> findings) {
@@ -119,18 +193,27 @@ final class HiddenTextDetector {
         Pattern.compile("word/document\\.xml"),
         xml -> {
           boolean hasBackground = xml.contains("<w:background");
-          Matcher runs = DOCX_RUN.matcher(xml);
-          while (runs.find()) {
-            String run = runs.group(1);
-            String text = textOf(DOCX_TEXT, run);
-            addIf(DOCX_VANISH.matcher(run).find(), HiddenTextType.DOCX_VANISH, text, findings);
-            addIf(
-                DOCX_SIZE_ZERO.matcher(run).find(), HiddenTextType.DOCX_SIZE_ZERO, text, findings);
-            addIf(
-                !hasBackground && DOCX_WHITE.matcher(run).find(),
-                HiddenTextType.DOCX_WHITE_TEXT,
-                text,
-                findings);
+          for (String run : bodies(xml, "w:r")) {
+            boolean vanish = false;
+            boolean sizeZero = false;
+            boolean white = false;
+            int pos = 0;
+            for (Tag tag = nextTag(run, pos); tag != null; tag = nextTag(run, pos)) {
+              pos = tag.end();
+              switch (tag.name()) {
+                case "w:vanish" ->
+                    vanish |=
+                        !tag.attributes().contains("w:val=\"0\"")
+                            && !tag.attributes().contains("w:val=\"false\"");
+                case "w:sz" -> sizeZero |= DOCX_SIZE_ZERO.matcher(tag.attributes()).matches();
+                case "w:color" -> white |= DOCX_WHITE.matcher(tag.attributes()).lookingAt();
+                default -> {}
+              }
+            }
+            String text = textOf(run, "w:t");
+            addIf(vanish, HiddenTextType.DOCX_VANISH, text, findings);
+            addIf(sizeZero, HiddenTextType.DOCX_SIZE_ZERO, text, findings);
+            addIf(!hasBackground && white, HiddenTextType.DOCX_WHITE_TEXT, text, findings);
           }
         });
   }
@@ -140,9 +223,20 @@ final class HiddenTextDetector {
         bytes,
         SLIDE_ENTRY,
         xml -> {
-          String text = textOf(PPTX_TEXT, xml);
-          addIf(SLIDE_HIDDEN.matcher(xml).find(), HiddenTextType.PPTX_HIDDEN_SLIDE, text, findings);
-          addIf(PPTX_SIZE_ZERO.matcher(xml).find(), HiddenTextType.PPTX_SIZE_ZERO, text, findings);
+          boolean hidden = false;
+          boolean sizeZero = false;
+          int pos = 0;
+          for (Tag tag = nextTag(xml, pos); tag != null; tag = nextTag(xml, pos)) {
+            pos = tag.end();
+            switch (tag.name()) {
+              case "p:sld" -> hidden |= SLIDE_HIDDEN.matcher(tag.attributes()).find();
+              case "a:rPr" -> sizeZero |= PPTX_SIZE_ZERO.matcher(tag.attributes()).find();
+              default -> {}
+            }
+          }
+          String text = textOf(xml, "a:t");
+          addIf(hidden, HiddenTextType.PPTX_HIDDEN_SLIDE, text, findings);
+          addIf(sizeZero, HiddenTextType.PPTX_SIZE_ZERO, text, findings);
         });
   }
 
@@ -151,15 +245,6 @@ final class HiddenTextDetector {
     if (condition) {
       findings.add(new HiddenTextFinding(type, content));
     }
-  }
-
-  private String textOf(Pattern textPattern, String xml) {
-    StringBuilder text = new StringBuilder();
-    Matcher matcher = textPattern.matcher(xml);
-    while (matcher.find()) {
-      text.append(matcher.group(1));
-    }
-    return text.toString();
   }
 
   /**
