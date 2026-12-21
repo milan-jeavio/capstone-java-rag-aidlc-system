@@ -1,6 +1,7 @@
 package com.capstone.rag.security;
 
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.List;
 import java.util.regex.Matcher;
 import org.springframework.ai.tokenizer.TokenCountEstimator;
@@ -21,9 +22,9 @@ public final class InjectionScanner {
   public InjectionScanResult scan(String text) {
     String normalized = normalizer.normalize(text);
     List<InjectionMatch> matches = new ArrayList<>();
-    List<int[]> strongRanges = new ArrayList<>();
-    collect(normalized, InjectionPatternLibrary.STRONG, true, strongRanges, matches);
-    collect(normalized, InjectionPatternLibrary.SIGNALS, false, strongRanges, matches);
+    BitSet strongCovered = new BitSet(normalized.length());
+    collect(normalized, InjectionPatternLibrary.STRONG, true, strongCovered, matches);
+    collect(normalized, InjectionPatternLibrary.SIGNALS, false, strongCovered, matches);
     int matchedTokens = matches.stream().mapToInt(InjectionMatch::tokenCount).sum();
     return new InjectionScanResult(matches, matchedTokens, estimator.estimate(normalized));
   }
@@ -32,24 +33,19 @@ public final class InjectionScanner {
       String normalized,
       List<InjectionPatternLibrary.Signature> signatures,
       boolean strong,
-      List<int[]> strongRanges,
+      BitSet strongCovered,
       List<InjectionMatch> matches) {
     for (InjectionPatternLibrary.Signature signature : signatures) {
       Matcher matcher = signature.pattern().matcher(normalized);
       while (matcher.find()) {
-        if (!strong && overlaps(strongRanges, matcher.start(), matcher.end())) {
-          continue;
-        }
         if (strong) {
-          strongRanges.add(new int[] {matcher.start(), matcher.end()});
+          strongCovered.set(matcher.start(), matcher.end());
+        } else if (!strongCovered.get(matcher.start(), matcher.end()).isEmpty()) {
+          continue;
         }
         int tokens = estimator.estimate(matcher.group());
         matches.add(new InjectionMatch(signature.id(), signature.category(), strong, tokens));
       }
     }
-  }
-
-  private boolean overlaps(List<int[]> ranges, int start, int end) {
-    return ranges.stream().anyMatch(r -> start < r[1] && r[0] < end);
   }
 }
