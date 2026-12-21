@@ -54,8 +54,7 @@ class ComponentSpecsDocTest {
       Map.of(
           "01-document-loader.md",
               List.of("RAG-01", "RAG-02", "RAG-03", "RAG-05", "RAG-06", "RAG-07", "RAG-08"),
-          "02-chunking.md",
-              List.of("RAG-04", "RAG-06", "Open (decided in TKT-2)", "RAG-10", "RAG-11"),
+          "02-chunking.md", List.of("RAG-04", "RAG-06", "Decided in TKT-2", "RAG-10", "RAG-11"),
           "03-embedding.md", List.of(INVARIANT),
           "04-vector-store.md", List.of("RAG-04", "RAG-13", "DATA-03", "Open (decided in TKT-3)"),
           "06-retrieval.md",
@@ -111,6 +110,17 @@ class ComponentSpecsDocTest {
         assertThat(text).as("%s contains %s", entry.getKey(), token).contains(token);
       }
     }
+  }
+
+  @Test
+  void spec01DocumentsTheLoadWithReportInterfaceAndTheLimits() throws IOException {
+    assertThat(read("01-document-loader.md"))
+        .contains(
+            "LoadedDocument loadWithReport(Resource file, String documentId)",
+            "rag.ingestion.max-file-size",
+            "DOCUMENT_QUARANTINED");
+    assertThat(read("02-chunking.md"))
+        .contains("rag.security.boundary-scan-tokens", "rag.security.injection-density-threshold");
   }
 
   @Test

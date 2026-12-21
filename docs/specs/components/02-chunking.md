@@ -19,19 +19,21 @@ Each returned chunk is a Spring AI `Document` carrying metadata `documentId`, `c
 ## 3. Behaviour and rules
 
 - Token-based splitting with `rag.chunking.chunk-size` and `rag.chunking.overlap`. Defaults are 512 and 50 tokens. The values are read from configuration and never hardcoded, so a restart with changed values applies them with no code change.
-- `chunkIndex` is zero-based and contiguous per document. Offsets are character offsets into the source text.
+- Windows are word-aligned and counted with Spring AI `JTokkitTokenCountEstimator`; the overlap is at most `overlap` tokens (slightly less when a word straddles the cut). A single word longer than a window is hard-split without cutting a surrogate pair. Chunks never span pages (D6, D8, D9).
+- `chunkIndex` is zero-based and contiguous over the whole input, so a blank page leaves no gap. `startOffset` and `endOffset` are exact character offsets into that page's text (end exclusive), so `substring(startOffset, endOffset)` equals the chunk text.
 - Rules cited: RAG-04 (tag every chunk at ingestion; reject or quarantine a chunk missing a tag) and RAG-06 (scan each chunk after chunking with the shared injection pattern library).
-- **Open (decided in TKT-2):**
-  - RAG-10 whether to scan chunk-boundary overlap spans. Starting point: last 50 tokens plus first 50 tokens.
-  - RAG-11 the injection-phrase density threshold that flags a chunk. Starting point: 5%.
+- **Decided in TKT-2:**
+  - RAG-10: the span across each chunk boundary is the last 50 plus the first 50 tokens (`rag.security.boundary-scan-tokens: 50`). A strong injection match in it gives `INJECTION_BOUNDARY`.
+  - RAG-11: a chunk is flagged when injection-phrase tokens exceed 5% of its tokens (`rag.security.injection-density-threshold: 0.05`), giving `INJECTION_DENSITY`.
+- Any flagged chunk (`MISSING_ACCESS_TAG`, `INJECTION_CHUNK`, `INJECTION_DENSITY`, `INJECTION_BOUNDARY`) quarantines the whole document with `DocumentQuarantinedException`.
 
 ## 4. Configuration
 
-`rag.chunking.chunk-size` (512) and `rag.chunking.overlap` (50), bound by `RagProperties.Chunking`. Startup fails if overlap is not smaller than chunk size.
+`rag.chunking.chunk-size` (512) and `rag.chunking.overlap` (50), bound by `RagProperties.Chunking`. Startup fails if overlap is not smaller than chunk size. `rag.security.boundary-scan-tokens` (50) and `rag.security.injection-density-threshold` (0.05) are bound by `RagProperties.Security`.
 
 ## 5. Dependencies
 
-Spring AI `TokenTextSplitter` or an equivalent splitter; `RagProperties`. No model calls.
+Spring AI `JTokkitTokenCountEstimator` (a `TokenCountEstimator` bean; no `TokenTextSplitter`), the shared `security` package (`InjectionScanner`), `RagProperties`. No model calls.
 
 ## 6. Errors and edge cases
 
